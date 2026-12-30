@@ -1,0 +1,250 @@
+<!--
+  Header for the complete example README. Edit this file, then run `just docs`
+  (or ./Sort-LdoTerraform.ps1 -IncludeExamples) to regenerate the section between the markers.
+  The example's main.tf is embedded into the README automatically (see .terraform-docs.yml).
+-->
+<div align="center">
+  <a href="https://libredevops.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://libredevops.org/assets/libre-devops-white.png">
+      <img alt="Libre DevOps" src="https://libredevops.org/assets/libre-devops-black.png" width="200">
+    </picture>
+  </a>
+</div>
+
+# Complete example
+
+Three buckets in a resource group: one that takes server access logs, one encrypted with a key of
+your own that writes its logs there and has a lifecycle rule for each kind of filter, and one with
+a whole policy of its own. The environment comes from the Terraform workspace
+(`terraform.workspace`), not a variable. Run it with `just e2e complete`, which applies the stack
+then always destroys it.
+
+A bucket's name is shared by every AWS account: change `short` if a name is taken. The KMS key
+stays pending deletion for 30 days after a destroy, which costs nothing.
+
+[![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
+
+<!-- BEGIN_TF_DOCS -->
+## Example configuration
+
+```hcl
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+locals {
+  region = lookup(var.regions, var.loc, "eu-west-2")
+
+  rg_name     = "rg-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
+  key_name    = "kms-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
+  logs_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-logs"
+  data_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-data"
+  shared_name = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-shared"
+}
+
+# Tags first, then the resource group whose tags put the buckets in it.
+module "tags" {
+  source  = "libre-devops/tags/aws"
+  version = "~> 6.0"
+
+  environment = "prd"
+  cost_centre = "1888/67"
+  owner       = "platform@example.com"
+
+  deployed_branch = var.deployed_branch
+  deployed_repo   = var.deployed_repo
+
+  additional_tags = {
+    Application = "terraform-aws-s3-bucket"
+    ManagedBy   = "Terraform"
+  }
+}
+
+module "rg" {
+  source  = "libre-devops/resource-group/aws"
+  version = "~> 6.0"
+
+  region = local.region
+  tags   = module.tags.tags
+
+  resource_groups = {
+    (local.rg_name) = {
+      description = "The buckets of the terraform-aws-s3-bucket complete example."
+    }
+  }
+}
+
+# A key of your own for the data bucket. The other two use SSE-S3, which costs nothing.
+module "kms" {
+  source  = "libre-devops/kms-key/aws"
+  version = "~> 6.0"
+
+  region = local.region
+  tags   = module.rg.tags[local.rg_name]
+
+  kms_keys = {
+    (local.key_name) = {
+      description = "Objects of ${local.data_bucket}."
+    }
+  }
+}
+
+# Complete call: a bucket that takes access logs, a bucket encrypted with a key of your own that
+# writes its logs there, and a bucket with a whole policy of its own.
+module "s3" {
+  source = "../../"
+
+  region = local.region
+  tags   = module.rg.tags[local.rg_name]
+
+  buckets = {
+    # Takes the server access logs of the other buckets. IAM cannot grant an AWS service, so the
+    # bucket policy lets the logging service write, for this account's buckets only. The module
+    # adds this statement after its two TLS statements.
+    (local.logs_bucket) = {
+      # Only so that the example can be destroyed: logs arrive late and would hold the bucket back.
+      force_destroy = true
+
+      policy_statements = [{
+        sid       = "AllowServerAccessLogs"
+        actions   = ["s3:PutObject"]
+        resources = ["arn:${data.aws_partition.current.partition}:s3:::${local.logs_bucket}/*"]
+
+        principals = [{
+          type        = "Service"
+          identifiers = ["logging.s3.amazonaws.com"]
+        }]
+
+        conditions = [{
+          test     = "StringEquals"
+          variable = "aws:SourceAccount"
+          values   = [data.aws_caller_identity.current.account_id]
+        }]
+      }]
+
+      lifecycle_rules = [{
+        id                            = "expire-logs"
+        expiration                    = { days = 90 }
+        noncurrent_version_expiration = { noncurrent_days = 30 }
+      }]
+
+      tags = { Data = "Logs" }
+    }
+
+    # Encrypted with a key of your own, which turns on a bucket key. TLS 1.3 only, access logs to
+    # the bucket above, and one lifecycle rule for each kind of filter.
+    (local.data_bucket) = {
+      kms_master_key_id   = module.kms.arns[local.key_name]
+      minimum_tls_version = "1.3"
+
+      logging = {
+        target_bucket            = local.logs_bucket
+        target_object_key_format = { partition_date_source = "EventTime" }
+      }
+
+      abort_incomplete_multipart_upload_days = 2
+      transition_default_minimum_object_size = "varies_by_storage_class"
+
+      lifecycle_rules = [
+        {
+          # No filter: every object.
+          id                            = "keep-three-old-versions"
+          noncurrent_version_expiration = { noncurrent_days = 30, newer_noncurrent_versions = 3 }
+          expiration                    = { expired_object_delete_marker = true }
+        },
+        {
+          # One condition.
+          id          = "reports-to-cheaper-storage"
+          filter      = { prefix = "reports/" }
+          transitions = [{ storage_class = "STANDARD_IA", days = 30 }, { storage_class = "GLACIER", days = 180 }]
+
+          noncurrent_version_transitions = [{ storage_class = "GLACIER", noncurrent_days = 30 }]
+        },
+        {
+          # One tag.
+          id         = "expire-temporary-objects"
+          filter     = { tags = { Class = "Temporary" } }
+          expiration = { days = 7 }
+        },
+        {
+          # Several conditions, all of which must match.
+          id         = "expire-large-exports"
+          filter     = { prefix = "exports/", object_size_greater_than = 1048576, tags = { Class = "Export" } }
+          expiration = { days = 30 }
+        },
+      ]
+
+      tags     = { Data = "Application" }
+      timeouts = { create = "10m" }
+    }
+
+    # A whole policy as JSON: the account's root stands in for a role in another account. The
+    # module adds its two TLS statements to it.
+    (local.shared_name) = {
+      policy = jsonencode({
+        Version = "2012-10-17"
+        Statement = [{
+          Sid       = "ReadFromTheAccount"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root" }
+          Action    = ["s3:GetObject", "s3:ListBucket"]
+          Resource = [
+            "arn:${data.aws_partition.current.partition}:s3:::${local.shared_name}",
+            "arn:${data.aws_partition.current.partition}:s3:::${local.shared_name}/*",
+          ]
+        }]
+      })
+    }
+  }
+}
+```
+
+## Requirements
+
+| Name | Version |
+| ---- | ------- |
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.17.0, < 2.0.0 |
+| <a name="requirement_aws"></a> [aws](#requirement\_aws) | >= 6.48.0, < 7.0.0 |
+
+## Providers
+
+| Name | Version |
+| ---- | ------- |
+| <a name="provider_aws"></a> [aws](#provider\_aws) | >= 6.48.0, < 7.0.0 |
+
+## Modules
+
+| Name | Source | Version |
+| ---- | ------ | ------- |
+| <a name="module_kms"></a> [kms](#module\_kms) | libre-devops/kms-key/aws | ~> 6.0 |
+| <a name="module_rg"></a> [rg](#module\_rg) | libre-devops/resource-group/aws | ~> 6.0 |
+| <a name="module_s3"></a> [s3](#module\_s3) | ../../ | n/a |
+| <a name="module_tags"></a> [tags](#module\_tags) | libre-devops/tags/aws | ~> 6.0 |
+
+## Resources
+
+| Name | Type |
+| ---- | ---- |
+| [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
+| [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
+
+## Inputs
+
+| Name | Description | Type | Default | Required |
+| ---- | ----------- | ---- | ------- | :------: |
+| <a name="input_deployed_branch"></a> [deployed\_branch](#input\_deployed\_branch) | Git branch the deployment came from. Auto-filled in CI from TF\_VAR\_deployed\_branch. | `string` | `""` | no |
+| <a name="input_deployed_repo"></a> [deployed\_repo](#input\_deployed\_repo) | Repository URL the deployment came from. Auto-filled in CI from TF\_VAR\_deployed\_repo. | `string` | `""` | no |
+| <a name="input_loc"></a> [loc](#input\_loc) | Outfix: short AWS region code used in resource names (for example euw2). | `string` | `"euw2"` | no |
+| <a name="input_regions"></a> [regions](#input\_regions) | Map of short region codes to AWS region names. | `map(string)` | <pre>{<br/>  "eun1": "eu-north-1",<br/>  "euw1": "eu-west-1",<br/>  "euw2": "eu-west-2",<br/>  "use1": "us-east-1"<br/>}</pre> | no |
+| <a name="input_short"></a> [short](#input\_short) | Infix: short product code used in resource names. | `string` | `"ldo"` | no |
+
+## Outputs
+
+| Name | Description |
+| ---- | ----------- |
+| <a name="output_arns"></a> [arns](#output\_arns) | Map of bucket name to ARN. |
+| <a name="output_bucket_regional_domain_names"></a> [bucket\_regional\_domain\_names](#output\_bucket\_regional\_domain\_names) | Map of bucket name to its domain name in its Region. |
+| <a name="output_buckets"></a> [buckets](#output\_buckets) | Map of bucket name to what was built. |
+| <a name="output_policies"></a> [policies](#output\_policies) | Map of bucket name to the bucket policy the module wrote. |
+<!-- END_TF_DOCS -->
