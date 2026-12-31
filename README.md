@@ -81,6 +81,9 @@ event to Amazon EventBridge instead, where rules pick out what they want.
   Lambda permission. A destination under a KMS key of your own also needs `kms:GenerateDataKey` and
   `kms:Decrypt` for `s3.amazonaws.com` in the key policy. See
   [granting permissions to publish event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html).
+- A queue's policy names the bucket and the bucket's notification names the queue, which Terraform
+  sees as a cycle when each module takes an output of the other. Give the queue the bucket's ARN
+  written from its name, `arn:aws:s3:::<name>`, and the bucket the queue's ARN from its module.
 - S3 takes no FIFO queue and no FIFO topic. Send the events to EventBridge and on from there.
 - Two entries for the same event type cannot have
   [filters that overlap](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-filtering.html),
