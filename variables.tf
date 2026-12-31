@@ -44,6 +44,14 @@ variable "buckets" {
     target_object_key_format = {} uses the simple key format, and with partition_date_source
     (EventTime or DeliveryTime) the partitioned one.
 
+    NOTIFICATIONS: notifications tells SQS queues, SNS topics and Lambda functions about what
+    happens to the bucket's objects. queues, topics and lambda_functions are each keyed by the
+    configuration's id and take the destination's ARN, events (object creation when unset) and an
+    optional filter_prefix and filter_suffix. eventbridge = true sends every event to Amazon
+    EventBridge instead of naming them. The destination has to let s3.amazonaws.com send to it
+    before the bucket is told of it. S3 takes no FIFO queue and no FIFO topic. A bucket has one
+    notification configuration, and this module owns all of it.
+
     tags are added to the module's tags. timeouts and lifecycle_timeouts set the timeouts of the
     bucket and of its lifecycle configuration; each key left unset uses the provider's default.
   EOT
@@ -144,6 +152,31 @@ variable "buckets" {
           email_address = optional(string)
         })
       })), [])
+    }))
+
+    notifications = optional(object({
+      eventbridge = optional(bool, false)
+
+      queues = optional(map(object({
+        queue_arn     = string
+        events        = optional(list(string), ["s3:ObjectCreated:*"])
+        filter_prefix = optional(string)
+        filter_suffix = optional(string)
+      })), {})
+
+      topics = optional(map(object({
+        topic_arn     = string
+        events        = optional(list(string), ["s3:ObjectCreated:*"])
+        filter_prefix = optional(string)
+        filter_suffix = optional(string)
+      })), {})
+
+      lambda_functions = optional(map(object({
+        lambda_function_arn = string
+        events              = optional(list(string), ["s3:ObjectCreated:*"])
+        filter_prefix       = optional(string)
+        filter_suffix       = optional(string)
+      })), {})
     }))
 
     tags = optional(map(string), {})
@@ -300,6 +333,35 @@ variable "buckets" {
       ])
     ])
     error_message = "A bucket that takes server access logs must use SSE-S3 (no kms_master_key_id, and sse_algorithm unset or AES256) and must not have Object Lock: S3 delivers no logs to a bucket with SSE-KMS or Object Lock."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.buckets) : b.notifications == null ? true : (
+        b.notifications.eventbridge || length(b.notifications.queues) + length(b.notifications.topics) + length(b.notifications.lambda_functions) > 0
+      )
+    ])
+    error_message = "notifications needs eventbridge = true or at least one of queues, topics and lambda_functions. Leave notifications unset for a bucket that tells nobody."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for b in values(var.buckets) : b.notifications == null ? [] : [
+        for destination in concat(values(b.notifications.queues), values(b.notifications.topics), values(b.notifications.lambda_functions)) :
+        length(destination.events) > 0 && alltrue([for event in destination.events : can(regex("^s3:[A-Za-z]+(:([A-Za-z]+|\\*))?$", event))])
+      ]
+    ]))
+    error_message = "Each notification needs at least one event, and each event is an S3 event type such as s3:ObjectCreated:*, s3:ObjectCreated:Put or s3:ObjectRemoved:Delete."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for b in values(var.buckets) : b.notifications == null ? [] : concat(
+        [for queue in values(b.notifications.queues) : !endswith(queue.queue_arn, ".fifo")],
+        [for topic in values(b.notifications.topics) : !endswith(topic.topic_arn, ".fifo")],
+      )
+    ]))
+    error_message = "S3 sends event notifications to standard queues and topics only: a FIFO queue or a FIFO topic (a name ending in .fifo) is refused. Send the events to Amazon EventBridge (eventbridge = true) and on to the FIFO queue from there."
   }
 }
 

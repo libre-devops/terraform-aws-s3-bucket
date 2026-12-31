@@ -69,6 +69,26 @@ rule with no filter covers every object. The module's own rule,
 SSE-S3 and have no Object Lock, and its policy has to let `logging.s3.amazonaws.com` write: the
 [complete example](./examples/complete) shows the statement. Most records arrive within a few hours.
 
+### Event notifications
+
+`notifications` tells SQS queues, SNS topics and Lambda functions about what happens to the bucket's
+objects. Each entry is keyed by its id and takes the destination's ARN, `events` (object creation
+when unset) and an optional `filter_prefix` and `filter_suffix`. `eventbridge = true` sends every
+event to Amazon EventBridge instead, where rules pick out what they want.
+
+- S3 publishes a test message when a notification is saved, so the destination has to let
+  `s3.amazonaws.com` send first, for this bucket and this account: a queue or topic policy, or a
+  Lambda permission. A destination under a KMS key of your own also needs `kms:GenerateDataKey` and
+  `kms:Decrypt` for `s3.amazonaws.com` in the key policy. See
+  [granting permissions to publish event notifications](https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html).
+- S3 takes no FIFO queue and no FIFO topic. Send the events to EventBridge and on from there.
+- Two entries for the same event type cannot have
+  [filters that overlap](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-filtering.html),
+  and an entry with no filter overlaps every other.
+- A bucket has one notification configuration, and this module owns all of it. A change takes about
+  five minutes to apply. Events are delivered at least once, usually within seconds, and not in
+  order.
+
 ### Cost
 
 An empty bucket costs nothing. Storage, requests and data sent out of AWS are charged, as are old
@@ -94,6 +114,7 @@ account, unless the bucket is in the account's own namespace (`bucket_namespace`
 | Blob versioning and soft delete | S3 Versioning | On by default. |
 | Lifecycle management policy | S3 Lifecycle | `lifecycle_rules`. |
 | Diagnostic settings (storage logs) | S3 server access logging | `logging`. |
+| Event Grid system topic of a storage account (blob events) | S3 Event Notifications | `notifications`: to a queue, a topic or a function, or every event to Amazon EventBridge. |
 | Immutable storage | S3 Object Lock | `object_lock_enabled` turns it on. Retention rules are not in this module. |
 | Azure Files | Amazon EFS, Amazon FSx | Not in this module. |
 | Azure Queue Storage | Amazon SQS | Not in this module. |

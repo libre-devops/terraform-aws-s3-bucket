@@ -865,3 +865,140 @@ run "refuses_a_minimum_object_size_s3_does_not_have" {
 
   expect_failures = [var.buckets]
 }
+
+run "notifications" {
+  command = plan
+
+  variables {
+    buckets = {
+      "s3-ldo-euw2-tst-001" = {
+        notifications = {
+          queues = { new-objects = { queue_arn = "arn:aws:sqs:eu-west-2:111122223333:sqs-ldo-euw2-tst-001" } }
+        }
+      }
+      "s3-ldo-euw2-tst-002" = {
+        notifications = {
+          topics = {
+            removed-logs = {
+              topic_arn     = "arn:aws:sns:eu-west-2:111122223333:sns-ldo-euw2-tst-001"
+              events        = ["s3:ObjectRemoved:*", "s3:LifecycleExpiration:Delete"]
+              filter_prefix = "logs/"
+              filter_suffix = ".gz"
+            }
+          }
+          lambda_functions = {
+            thumbnails = {
+              lambda_function_arn = "arn:aws:lambda:eu-west-2:111122223333:function:lambda-ldo-euw2-tst-001"
+              events              = ["s3:ObjectCreated:Put"]
+              filter_prefix       = "images/"
+            }
+          }
+        }
+      }
+      "s3-ldo-euw2-tst-003" = { notifications = { eventbridge = true } }
+      "s3-ldo-euw2-tst-004" = {}
+    }
+  }
+
+  assert {
+    condition     = length(aws_s3_bucket_notification.this) == 3 && !contains(keys(aws_s3_bucket_notification.this), "s3-ldo-euw2-tst-004")
+    error_message = "Only a bucket with notifications should get a notification configuration."
+  }
+
+  assert {
+    condition = (
+      length(aws_s3_bucket_notification.this["s3-ldo-euw2-tst-001"].queue) == 1 &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-001"].queue[0].id == "new-objects" &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-001"].queue[0].queue_arn == "arn:aws:sqs:eu-west-2:111122223333:sqs-ldo-euw2-tst-001" &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-001"].queue[0].events == toset(["s3:ObjectCreated:*"]) &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-001"].eventbridge == false
+    )
+    error_message = "A queue should be told of object creation when events is unset, under the map key as its id, and EventBridge should stay off."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-002"].topic[0].id == "removed-logs" &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-002"].topic[0].events == toset(["s3:ObjectRemoved:*", "s3:LifecycleExpiration:Delete"]) &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-002"].topic[0].filter_prefix == "logs/" &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-002"].topic[0].filter_suffix == ".gz" &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-002"].lambda_function[0].id == "thumbnails" &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-002"].lambda_function[0].events == toset(["s3:ObjectCreated:Put"]) &&
+      aws_s3_bucket_notification.this["s3-ldo-euw2-tst-002"].lambda_function[0].filter_prefix == "images/"
+    )
+    error_message = "A topic and a function should take their events and filters as given."
+  }
+
+  assert {
+    condition     = aws_s3_bucket_notification.this["s3-ldo-euw2-tst-003"].eventbridge == true && length(aws_s3_bucket_notification.this["s3-ldo-euw2-tst-003"].queue) == 0
+    error_message = "eventbridge = true should send every event to EventBridge and name no destination."
+  }
+
+  assert {
+    condition = (
+      output.buckets["s3-ldo-euw2-tst-002"].notification_ids == tolist(["removed-logs", "thumbnails"]) &&
+      output.buckets["s3-ldo-euw2-tst-003"].eventbridge_notifications == true &&
+      output.buckets["s3-ldo-euw2-tst-004"].notification_ids == tolist([]) &&
+      output.buckets["s3-ldo-euw2-tst-004"].eventbridge_notifications == false
+    )
+    error_message = "The buckets output should list a bucket's notification ids and say whether EventBridge is on."
+  }
+}
+
+run "refuses_notifications_that_tell_nobody" {
+  command = plan
+
+  variables {
+    buckets = { "s3-ldo-euw2-tst-001" = { notifications = {} } }
+  }
+
+  expect_failures = [var.buckets]
+}
+
+run "refuses_an_event_s3_does_not_have" {
+  command = plan
+
+  variables {
+    buckets = {
+      "s3-ldo-euw2-tst-001" = {
+        notifications = {
+          queues = { new-objects = { queue_arn = "arn:aws:sqs:eu-west-2:111122223333:sqs-ldo-euw2-tst-001", events = ["ObjectCreated"] } }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.buckets]
+}
+
+run "refuses_a_notification_with_no_events" {
+  command = plan
+
+  variables {
+    buckets = {
+      "s3-ldo-euw2-tst-001" = {
+        notifications = {
+          topics = { nothing = { topic_arn = "arn:aws:sns:eu-west-2:111122223333:sns-ldo-euw2-tst-001", events = [] } }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.buckets]
+}
+
+run "refuses_a_fifo_queue" {
+  command = plan
+
+  variables {
+    buckets = {
+      "s3-ldo-euw2-tst-001" = {
+        notifications = {
+          queues = { new-objects = { queue_arn = "arn:aws:sqs:eu-west-2:111122223333:sqs-ldo-euw2-tst-001.fifo" } }
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.buckets]
+}

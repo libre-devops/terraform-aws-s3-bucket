@@ -340,3 +340,50 @@ resource "aws_s3_bucket_logging" "this" {
   # A target bucket made by this same call needs its policy before logs are sent to it.
   depends_on = [aws_s3_bucket_policy.this]
 }
+
+# A bucket has one notification configuration, and this resource owns all of it. S3 publishes a
+# test message when it is saved, so each destination must already let s3.amazonaws.com send.
+resource "aws_s3_bucket_notification" "this" {
+  for_each = { for name, b in var.buckets : name => b.notifications if b.notifications != null }
+
+  region = var.region
+  bucket = aws_s3_bucket.this[each.key].id
+
+  eventbridge = each.value.eventbridge
+
+  dynamic "queue" {
+    for_each = each.value.queues
+
+    content {
+      id            = queue.key
+      queue_arn     = queue.value.queue_arn
+      events        = queue.value.events
+      filter_prefix = queue.value.filter_prefix
+      filter_suffix = queue.value.filter_suffix
+    }
+  }
+
+  dynamic "topic" {
+    for_each = each.value.topics
+
+    content {
+      id            = topic.key
+      topic_arn     = topic.value.topic_arn
+      events        = topic.value.events
+      filter_prefix = topic.value.filter_prefix
+      filter_suffix = topic.value.filter_suffix
+    }
+  }
+
+  dynamic "lambda_function" {
+    for_each = each.value.lambda_functions
+
+    content {
+      id                  = lambda_function.key
+      lambda_function_arn = lambda_function.value.lambda_function_arn
+      events              = lambda_function.value.events
+      filter_prefix       = lambda_function.value.filter_prefix
+      filter_suffix       = lambda_function.value.filter_suffix
+    }
+  }
+}

@@ -14,7 +14,7 @@ output "bucket_regional_domain_names" {
 }
 
 output "buckets" {
-  description = "Map of bucket name to what was built: arn, id, region, domain names, hosted_zone_id, object_ownership, sse_algorithm, kms_master_key_id, bucket_key_enabled, versioning_status, whether it has a policy, the ids of its lifecycle rules and its logging target."
+  description = "Map of bucket name to what was built: arn, id, region, domain names, hosted_zone_id, object_ownership, sse_algorithm, kms_master_key_id, bucket_key_enabled, versioning_status, whether it has a policy, the ids of its lifecycle rules, its logging target, the ids of its event notifications and whether every event goes to Amazon EventBridge."
   value = {
     for name, b in aws_s3_bucket.this : name => {
       arn                         = b.arn
@@ -31,6 +31,8 @@ output "buckets" {
       has_policy                  = contains(keys(local.policies), name)
       lifecycle_rule_ids          = tolist([for rule in local.lifecycle_rules[name] : rule.id])
       logging_target_bucket       = try(var.buckets[name].logging.target_bucket, null)
+      notification_ids            = try(sort(concat(keys(var.buckets[name].notifications.queues), keys(var.buckets[name].notifications.topics), keys(var.buckets[name].notifications.lambda_functions))), tolist([]))
+      eventbridge_notifications   = try(var.buckets[name].notifications.eventbridge, false)
     }
   }
 }

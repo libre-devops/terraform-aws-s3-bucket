@@ -112,6 +112,10 @@ module "s3" {
         target_object_key_format = { partition_date_source = "EventTime" }
       }
 
+      # Every event of this bucket goes to Amazon EventBridge, where a rule can pick out what it
+      # wants.
+      notifications = { eventbridge = true }
+
       abort_incomplete_multipart_upload_days = 2
       transition_default_minimum_object_size = "varies_by_storage_class"
 

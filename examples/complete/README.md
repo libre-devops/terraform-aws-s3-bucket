@@ -15,8 +15,8 @@
 # Complete example
 
 Three buckets in a resource group: one that takes server access logs, one encrypted with a key of
-your own that writes its logs there and has a lifecycle rule for each kind of filter, and one with
-a whole policy of its own. The environment comes from the Terraform workspace
+your own that writes its logs there, sends its events to Amazon EventBridge and has a lifecycle
+rule for each kind of filter, and one with a whole policy of its own. The environment comes from the Terraform workspace
 (`terraform.workspace`), not a variable. Run it with `just e2e complete`, which applies the stack
 then always destroys it.
 
@@ -142,6 +142,10 @@ module "s3" {
         target_bucket            = local.logs_bucket
         target_object_key_format = { partition_date_source = "EventTime" }
       }
+
+      # Every event of this bucket goes to Amazon EventBridge, where a rule can pick out what it
+      # wants.
+      notifications = { eventbridge = true }
 
       abort_incomplete_multipart_upload_days = 2
       transition_default_minimum_object_size = "varies_by_storage_class"
