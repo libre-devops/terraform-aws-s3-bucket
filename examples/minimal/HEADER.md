@@ -18,6 +18,7 @@ The smallest valid call to this module: one private, encrypted, versioned bucket
 1.2 or later only. The environment comes from the Terraform workspace (`terraform.workspace`), not
 a variable. Run it with `just e2e minimal`, which applies the stack then always destroys it.
 
-A bucket's name is shared by every AWS account: change `short` if the name is taken.
+A bucket's name is shared by every AWS account, so the name ends in six characters worked out from
+the account's id.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)

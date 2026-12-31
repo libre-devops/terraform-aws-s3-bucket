@@ -18,7 +18,8 @@ The smallest valid call to this module: one private, encrypted, versioned bucket
 1.2 or later only. The environment comes from the Terraform workspace (`terraform.workspace`), not
 a variable. Run it with `just e2e minimal`, which applies the stack then always destroys it.
 
-A bucket's name is shared by every AWS account: change `short` if the name is taken.
+A bucket's name is shared by every AWS account, so the name ends in six characters worked out from
+the account's id.
 
 [![Terraform Registry](https://img.shields.io/badge/registry-libre--devops-7B42BC?logo=terraform&logoColor=white)](https://registry.terraform.io/namespaces/libre-devops)
 
@@ -26,8 +27,14 @@ A bucket's name is shared by every AWS account: change `short` if the name is ta
 ## Example configuration
 
 ```hcl
+data "aws_caller_identity" "current" {}
+
 locals {
   region = lookup(var.regions, var.loc, "eu-west-2")
+
+  # A bucket's name is shared by every AWS account, so the name ends in six characters worked out
+  # from this account's id.
+  suffix = substr(sha256(data.aws_caller_identity.current.account_id), 0, 6)
 }
 
 # Minimal call: one bucket, required inputs only. It is private, takes TLS 1.2 or later only, is
@@ -37,7 +44,7 @@ module "s3" {
   source = "../../"
 
   buckets = {
-    "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-min" = {}
+    "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-min-${local.suffix}" = {}
   }
 }
 ```
@@ -51,7 +58,9 @@ module "s3" {
 
 ## Providers
 
-No providers.
+| Name | Version |
+| ---- | ------- |
+| <a name="provider_aws"></a> [aws](#provider\_aws) | >= 6.48.0, < 7.0.0 |
 
 ## Modules
 
@@ -61,7 +70,9 @@ No providers.
 
 ## Resources
 
-No resources.
+| Name | Type |
+| ---- | ---- |
+| [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
 
 ## Inputs
 

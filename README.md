@@ -101,7 +101,9 @@ a KMS key of your own is charged as any KMS key. See
 AWS deletes a bucket only when it is empty, old versions and delete markers included.
 `force_destroy = true` lets `terraform destroy` empty the bucket first, with no way back. The
 examples use it where logs arrive after the run. A deleted bucket's name can be taken by any
-account, unless the bucket is in the account's own namespace (`bucket_namespace`).
+account, and AWS [does not promise it back](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)
+even to the account that had it, unless the bucket is in the account's own namespace
+(`bucket_namespace`). Do not delete a bucket to use its name again.
 
 ## Azure equivalent
 

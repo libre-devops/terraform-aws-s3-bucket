@@ -5,11 +5,15 @@ data "aws_partition" "current" {}
 locals {
   region = lookup(var.regions, var.loc, "eu-west-2")
 
+  # A bucket's name is shared by every AWS account, so each name ends in six characters worked out
+  # from this account's id.
+  suffix = substr(sha256(data.aws_caller_identity.current.account_id), 0, 6)
+
   rg_name     = "rg-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
   key_name    = "kms-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
-  logs_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-logs"
-  data_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-data"
-  shared_name = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-shared"
+  logs_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-logs-${local.suffix}"
+  data_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-data-${local.suffix}"
+  shared_name = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-shared-${local.suffix}"
 }
 
 # Tags first, then the resource group whose tags put the buckets in it.
