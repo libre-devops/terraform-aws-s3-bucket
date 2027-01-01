@@ -2,6 +2,12 @@ data "aws_caller_identity" "current" {}
 
 data "aws_partition" "current" {}
 
+# The role or user Terraform is running as, without the session's name: who may assume the reader
+# below.
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
+
 locals {
   region = lookup(var.regions, var.loc, "eu-west-2")
 
@@ -11,6 +17,7 @@ locals {
 
   rg_name     = "rg-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
   key_name    = "kms-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
+  reader_role = "role-${var.short}-${terraform.workspace}-s3-read"
   logs_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-logs-${local.suffix}"
   data_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-data-${local.suffix}"
   shared_name = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-shared-${local.suffix}"
@@ -111,6 +118,10 @@ module "s3" {
       kms_master_key_id   = module.kms.arns[local.key_name]
       minimum_tls_version = "1.3"
 
+      # Only so that the example can be destroyed once an object has been put in it. Leave it out for
+      # a bucket whose objects matter.
+      force_destroy = true
+
       logging = {
         target_bucket            = local.logs_bucket
         target_object_key_format = { partition_date_source = "EventTime" }
@@ -172,6 +183,24 @@ module "s3" {
           ]
         }]
       })
+    }
+  }
+}
+
+# A role that holds the read policy of the data bucket and nothing else, which is all that a workload
+# needs to read that bucket. Whoever runs this apply may assume it. The self-test does, to show that
+# the policy is enough and lets through nothing else.
+module "iam_role" {
+  source  = "libre-devops/iam-role/aws"
+  version = "~> 6.0"
+
+  tags = module.rg.tags[local.rg_name]
+
+  roles = {
+    (local.reader_role) = {
+      description     = "Reads ${local.data_bucket}, and nothing else."
+      trust           = { aws_principals = [data.aws_iam_session_context.current.issuer_arn] }
+      inline_policies = { read-data = { json = module.s3.read_policy_json_by_bucket[local.data_bucket] } }
     }
   }
 }

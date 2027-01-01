@@ -16,9 +16,13 @@
 
 Three buckets in a resource group: one that takes server access logs, one encrypted with a key of
 your own that writes its logs there, sends its events to Amazon EventBridge and has a lifecycle
-rule for each kind of filter, and one with a whole policy of its own. The environment comes from
-the Terraform workspace (`terraform.workspace`), not a variable. Run it with `just e2e complete`,
-which applies the stack then always destroys it.
+rule for each kind of filter, and one with a whole policy of its own. A role holds the module's read
+policy for the second bucket and nothing else, and whoever applies the example may assume it. The
+environment comes from the Terraform workspace (`terraform.workspace`), not a variable. Run it with
+`just e2e complete`, which applies the stack then always destroys it.
+
+`force_destroy = true` is for the example alone, so that a destroy works whatever was put in the
+buckets in the meantime. The module warns about it at plan.
 
 A bucket's name is shared by every AWS account, so each name ends in six characters worked out from
 the account's id. The KMS key stays pending deletion for 30 days after a destroy, which costs
@@ -34,6 +38,12 @@ data "aws_caller_identity" "current" {}
 
 data "aws_partition" "current" {}
 
+# The role or user Terraform is running as, without the session's name: who may assume the reader
+# below.
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
+
 locals {
   region = lookup(var.regions, var.loc, "eu-west-2")
 
@@ -43,6 +53,7 @@ locals {
 
   rg_name     = "rg-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
   key_name    = "kms-${var.short}-${var.loc}-${terraform.workspace}-s3-001"
+  reader_role = "role-${var.short}-${terraform.workspace}-s3-read"
   logs_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-logs-${local.suffix}"
   data_bucket = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-data-${local.suffix}"
   shared_name = "s3-${var.short}-${var.loc}-${terraform.workspace}-s3-shared-${local.suffix}"
@@ -143,6 +154,10 @@ module "s3" {
       kms_master_key_id   = module.kms.arns[local.key_name]
       minimum_tls_version = "1.3"
 
+      # Only so that the example can be destroyed once an object has been put in it. Leave it out for
+      # a bucket whose objects matter.
+      force_destroy = true
+
       logging = {
         target_bucket            = local.logs_bucket
         target_object_key_format = { partition_date_source = "EventTime" }
@@ -207,6 +222,24 @@ module "s3" {
     }
   }
 }
+
+# A role that holds the read policy of the data bucket and nothing else, which is all that a workload
+# needs to read that bucket. Whoever runs this apply may assume it. The self-test does, to show that
+# the policy is enough and lets through nothing else.
+module "iam_role" {
+  source  = "libre-devops/iam-role/aws"
+  version = "~> 6.0"
+
+  tags = module.rg.tags[local.rg_name]
+
+  roles = {
+    (local.reader_role) = {
+      description     = "Reads ${local.data_bucket}, and nothing else."
+      trust           = { aws_principals = [data.aws_iam_session_context.current.issuer_arn] }
+      inline_policies = { read-data = { json = module.s3.read_policy_json_by_bucket[local.data_bucket] } }
+    }
+  }
+}
 ```
 
 ## Requirements
@@ -226,6 +259,7 @@ module "s3" {
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
+| <a name="module_iam_role"></a> [iam\_role](#module\_iam\_role) | libre-devops/iam-role/aws | ~> 6.0 |
 | <a name="module_kms"></a> [kms](#module\_kms) | libre-devops/kms-key/aws | ~> 6.0 |
 | <a name="module_rg"></a> [rg](#module\_rg) | libre-devops/resource-group/aws | ~> 6.0 |
 | <a name="module_s3"></a> [s3](#module\_s3) | ../../ | n/a |
@@ -236,6 +270,7 @@ module "s3" {
 | Name | Type |
 | ---- | ---- |
 | [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
+| [aws_iam_session_context.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_session_context) | data source |
 | [aws_partition.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/partition) | data source |
 
 ## Inputs
@@ -255,5 +290,9 @@ module "s3" {
 | <a name="output_arns"></a> [arns](#output\_arns) | Map of bucket name to ARN. |
 | <a name="output_bucket_regional_domain_names"></a> [bucket\_regional\_domain\_names](#output\_bucket\_regional\_domain\_names) | Map of bucket name to its domain name in its Region. |
 | <a name="output_buckets"></a> [buckets](#output\_buckets) | Map of bucket name to what was built. |
+| <a name="output_data_bucket"></a> [data\_bucket](#output\_data\_bucket) | Name of the bucket that the reader role reads. |
+| <a name="output_logs_bucket"></a> [logs\_bucket](#output\_logs\_bucket) | Name of the bucket that takes the access logs, which the reader role cannot read. |
 | <a name="output_policies"></a> [policies](#output\_policies) | Map of bucket name to the bucket policy the module wrote. |
+| <a name="output_read_policy_json_by_bucket"></a> [read\_policy\_json\_by\_bucket](#output\_read\_policy\_json\_by\_bucket) | Map of bucket name to the IAM policy of whoever reads that bucket. |
+| <a name="output_reader_role_name"></a> [reader\_role\_name](#output\_reader\_role\_name) | Name of the role that holds the read policy of the data bucket and nothing else. |
 <!-- END_TF_DOCS -->

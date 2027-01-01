@@ -8,6 +8,18 @@ mock_provider "aws" {
       partition = "aws"
     }
   }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "eu-west-2"
+    }
+  }
+
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111122223333"
+    }
+  }
 }
 
 variables {
@@ -585,6 +597,224 @@ run "warns_without_buckets" {
   }
 
   expect_failures = [check.has_buckets]
+
+  assert {
+    condition     = output.read_policy_json == null && output.write_policy_json == null && output.read_write_policy_json == null
+    error_message = "With no buckets there is no policy to write."
+  }
+
+  assert {
+    condition     = length(output.read_policy_json_by_bucket) == 0 && length(output.write_policy_json_by_bucket) == 0 && length(output.read_write_policy_json_by_bucket) == 0
+    error_message = "With no buckets the maps of policies should be empty."
+  }
+}
+
+run "policies_without_a_customer_key" {
+  command = plan
+
+  variables {
+    buckets = {
+      "s3-ldo-euw2-tst-001" = {}
+      "s3-ldo-euw2-tst-002" = { sse_algorithm = "aws:kms" }
+      "s3-ldo-euw2-tst-003" = { kms_master_key_id = "arn:aws:kms:eu-west-2:111122223333:alias/aws/s3" }
+    }
+  }
+
+  assert {
+    condition = output.read_policy_json == jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "ListBuckets"
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket"]
+          Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001", "arn:aws:s3:::s3-ldo-euw2-tst-002", "arn:aws:s3:::s3-ldo-euw2-tst-003"]
+        },
+        {
+          Sid      = "ReadObjects"
+          Effect   = "Allow"
+          Action   = ["s3:GetObject"]
+          Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001/*", "arn:aws:s3:::s3-ldo-euw2-tst-002/*", "arn:aws:s3:::s3-ldo-euw2-tst-003/*"]
+        },
+      ]
+    })
+    error_message = "The read policy should list each bucket and get its objects, and leave out the AWS managed key."
+  }
+
+  assert {
+    condition = output.write_policy_json == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Sid      = "WriteObjects"
+        Effect   = "Allow"
+        Action   = ["s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:PutObject"]
+        Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001/*", "arn:aws:s3:::s3-ldo-euw2-tst-002/*", "arn:aws:s3:::s3-ldo-euw2-tst-003/*"]
+      }]
+    })
+    error_message = "The write policy should put objects, in parts too, and neither list, get nor delete."
+  }
+
+  assert {
+    condition = output.read_write_policy_json == jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid      = "ListBuckets"
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket"]
+          Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001", "arn:aws:s3:::s3-ldo-euw2-tst-002", "arn:aws:s3:::s3-ldo-euw2-tst-003"]
+        },
+        {
+          Sid      = "ReadAndWriteObjects"
+          Effect   = "Allow"
+          Action   = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:ListMultipartUploadParts", "s3:PutObject"]
+          Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001/*", "arn:aws:s3:::s3-ldo-euw2-tst-002/*", "arn:aws:s3:::s3-ldo-euw2-tst-003/*"]
+        },
+      ]
+    })
+    error_message = "The read and write policy should do both, and not delete."
+  }
+
+  assert {
+    condition = alltrue([
+      output.read_policy_json_by_bucket["s3-ldo-euw2-tst-001"] == jsonencode({
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "ListBuckets", Effect = "Allow", Action = ["s3:ListBucket"], Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001"] },
+          { Sid = "ReadObjects", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001/*"] },
+        ]
+      }),
+      output.write_policy_json_by_bucket["s3-ldo-euw2-tst-002"] == jsonencode({
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "WriteObjects", Effect = "Allow", Action = ["s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:PutObject"], Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-002/*"] },
+        ]
+      }),
+      output.read_write_policy_json_by_bucket["s3-ldo-euw2-tst-003"] == jsonencode({
+        Version = "2012-10-17"
+        Statement = [
+          { Sid = "ListBuckets", Effect = "Allow", Action = ["s3:ListBucket"], Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-003"] },
+          { Sid = "ReadAndWriteObjects", Effect = "Allow", Action = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:ListMultipartUploadParts", "s3:PutObject"], Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-003/*"] },
+        ]
+      }),
+    ])
+    error_message = "The policies of one bucket should name that bucket only."
+  }
+}
+
+run "policies_with_customer_keys" {
+  command = plan
+
+  variables {
+    region = "eu-west-1"
+    buckets = {
+      "s3-ldo-euw1-tst-a" = { kms_master_key_id = "arn:aws:kms:eu-west-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
+      "s3-ldo-euw1-tst-b" = { kms_master_key_id = "arn:aws:kms:eu-west-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
+      "s3-ldo-euw1-tst-c" = { kms_master_key_id = "mrk-1234abcd12ab34cd56ef1234567890ab", sse_algorithm = "aws:kms:dsse" }
+      "s3-ldo-euw1-tst-d" = {}
+    }
+  }
+
+  assert {
+    condition = jsondecode(output.read_policy_json).Statement[2] == {
+      Sid    = "DecryptObjects"
+      Effect = "Allow"
+      Action = ["kms:Decrypt"]
+      Resource = [
+        "arn:aws:kms:eu-west-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+        "arn:aws:kms:eu-west-1:111122223333:key/mrk-1234abcd12ab34cd56ef1234567890ab",
+      ]
+      Condition = { StringEquals = { "kms:ViaService" = "s3.eu-west-1.amazonaws.com" } }
+    }
+    error_message = "A reader should be able to decrypt with each customer key once, by its ARN, and through S3 only."
+  }
+
+  assert {
+    condition = output.write_policy_json_by_bucket["s3-ldo-euw1-tst-a"] == jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        { Sid = "WriteObjects", Effect = "Allow", Action = ["s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:PutObject"], Resource = ["arn:aws:s3:::s3-ldo-euw1-tst-a/*"] },
+        {
+          Sid       = "EncryptObjects"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = ["arn:aws:kms:eu-west-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab"]
+          Condition = { StringEquals = { "kms:ViaService" = "s3.eu-west-1.amazonaws.com" } }
+        },
+      ]
+    })
+    error_message = "A writer should be able to encrypt with the bucket's key, and to read back the parts of an upload, through S3 only."
+  }
+
+  assert {
+    condition = output.read_write_policy_json_by_bucket["s3-ldo-euw1-tst-c"] == jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        { Sid = "ListBuckets", Effect = "Allow", Action = ["s3:ListBucket"], Resource = ["arn:aws:s3:::s3-ldo-euw1-tst-c"] },
+        { Sid = "ReadAndWriteObjects", Effect = "Allow", Action = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:ListMultipartUploadParts", "s3:PutObject"], Resource = ["arn:aws:s3:::s3-ldo-euw1-tst-c/*"] },
+        {
+          Sid       = "EncryptAndDecryptObjects"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = ["arn:aws:kms:eu-west-1:111122223333:key/mrk-1234abcd12ab34cd56ef1234567890ab"]
+          Condition = { StringEquals = { "kms:ViaService" = "s3.eu-west-1.amazonaws.com" } }
+        },
+      ]
+    })
+    error_message = "A key given by its id should be written as an ARN in this account and Region."
+  }
+
+  assert {
+    condition     = length(jsondecode(output.read_policy_json_by_bucket["s3-ldo-euw1-tst-d"]).Statement) == 2 && length(jsondecode(output.write_policy_json_by_bucket["s3-ldo-euw1-tst-d"]).Statement) == 1
+    error_message = "The policies of a bucket without a customer key should name no key."
+  }
+}
+
+# S3 takes the alias of a key too, and the resource of an IAM policy cannot be one.
+run "policies_with_a_key_given_by_its_alias" {
+  command = plan
+
+  variables {
+    buckets = {
+      "s3-ldo-euw2-tst-001" = { kms_master_key_id = "alias/orders" }
+      "s3-ldo-euw2-tst-002" = { kms_master_key_id = "arn:aws:kms:eu-west-2:444455556666:alias/refunds" }
+      "s3-ldo-euw2-tst-003" = { kms_master_key_id = "arn:aws:kms:eu-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
+    }
+  }
+
+  assert {
+    condition = output.read_policy_json_by_bucket["s3-ldo-euw2-tst-001"] == jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        { Sid = "ListBuckets", Effect = "Allow", Action = ["s3:ListBucket"], Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001"] },
+        { Sid = "ReadObjects", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["arn:aws:s3:::s3-ldo-euw2-tst-001/*"] },
+        {
+          Sid      = "DecryptObjectsByAlias"
+          Effect   = "Allow"
+          Action   = ["kms:Decrypt"]
+          Resource = ["arn:aws:kms:eu-west-2:111122223333:key/*"]
+          Condition = {
+            StringEquals               = { "kms:ViaService" = "s3.eu-west-2.amazonaws.com" }
+            "ForAnyValue:StringEquals" = { "kms:ResourceAliases" = ["alias/orders"] }
+          }
+        },
+      ]
+    })
+    error_message = "A key given by its alias should be allowed by the alias, and through S3 only."
+  }
+
+  assert {
+    condition     = [for s in jsondecode(output.write_policy_json).Statement : s.Sid] == ["WriteObjects", "EncryptObjects", "EncryptObjectsByAlias"]
+    error_message = "Keys given by ARN and by alias should each have a statement."
+  }
+
+  assert {
+    condition = (
+      jsondecode(output.write_policy_json).Statement[2].Resource == ["arn:aws:kms:eu-west-2:111122223333:key/*", "arn:aws:kms:eu-west-2:444455556666:key/*"] &&
+      jsondecode(output.write_policy_json).Statement[2].Condition["ForAnyValue:StringEquals"]["kms:ResourceAliases"] == ["alias/orders", "alias/refunds"]
+    )
+    error_message = "The alias of a key in another account should be looked for in that account."
+  }
 }
 
 run "refuses_a_name_with_capitals" {

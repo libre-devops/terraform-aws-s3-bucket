@@ -44,7 +44,8 @@ Each default can be changed for a bucket, and the module warns at plan when a pr
 
 The outputs are maps by bucket name. `ids` and `arns` are what other modules and IAM policies take
 as the bucket; `bucket_regional_domain_names`, `bucket_domain_names`, `hosted_zone_ids`, `policies`,
-`regions` and `tags` describe the buckets, and `buckets` holds all of it.
+`regions` and `tags` describe the buckets, and `buckets` holds all of it. The `*_policy_json` outputs
+are the IAM policies of [who can read and write](#who-can-read-and-write).
 
 ### Policy
 
@@ -53,6 +54,40 @@ service or another account. A bucket has one policy and the module writes it: th
 statements first, then yours from `policy_statements`, or from `policy` when you have the whole
 policy as JSON. An `aws_s3_bucket_policy` of your own on the same bucket would replace it. The
 `policies` output holds what was written.
+
+### Who can read and write
+
+These are IAM policies for a role, written for the buckets of the module call and nothing else. Give
+one to a role in the bucket's account as an inline policy, as in [Usage](#usage), and it can use the
+bucket.
+
+| Output | Lets its holder |
+|--------|-----------------|
+| `read_policy_json`, `read_policy_json_by_bucket` | list the bucket and get its objects |
+| `write_policy_json`, `write_policy_json_by_bucket` | put objects, in parts too. It does not list or get them. |
+| `read_write_policy_json`, `read_write_policy_json_by_bucket` | do both |
+
+- None of them deletes. A put over an object replaces it, and with versioning on the old one is kept.
+- None of them reads old versions or works with object tags. Each of those has
+  [an action of its own](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html),
+  such as `s3:GetObjectVersion` and `s3:PutObjectTagging`, for a statement of yours beside the policy.
+  Where a lifecycle rule expires objects by tag, setting a tag is as good as a delete.
+- A reader lists the bucket so that S3 answers 404 for an object that is not there.
+  [Without that permission it answers 403](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html).
+- For a key of your own they add `kms:Decrypt`, and `kms:GenerateDataKey` for a writer, which needs both
+  because S3 [reads the parts of an upload back](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html#mpuAndPermissions).
+  The key can be used [through S3 only](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-via-service).
+  The key's policy has to leave access to IAM, as that of
+  [terraform-aws-kms-key](https://github.com/libre-devops/terraform-aws-kms-key) does. The AWS managed
+  key needs no statement: in its own account [the S3 permissions are enough](https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html).
+- Give `kms_master_key_id` as the key's ARN. An IAM policy
+  [cannot name a key by its alias](https://docs.aws.amazon.com/kms/latest/developerguide/alias-authorization.html),
+  so for an alias the policy allows whichever key has that alias at the time. When the alias moves to
+  another key, a reader loses the objects that the first one encrypted.
+- A role in another account needs the bucket's policy, and the key's, to
+  [let it in as well](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic-cross-account.html).
+- A role takes [10,240 characters](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+  of inline policy. Give a role that uses a few of many buckets the policies `_by_bucket`.
 
 ### Lifecycle
 
@@ -114,6 +149,7 @@ even to the account that had it, unless the bucket is in the account's own names
 |-------|-----|-------|
 | Azure Blob Storage (a storage account and its containers) | Amazon S3 | A storage account holds containers, and carries the network rules, the encryption and the redundancy for all of them. A bucket stands on its own and carries its own. The S3 Standard storage class keeps every object in at least three Availability Zones, where a storage account picks a redundancy such as LRS, ZRS or GRS. |
 | Storage account access keys | None | S3 has no key for a whole bucket. Every request is signed by an IAM identity. |
+| Storage Blob Data Reader and Storage Blob Data Contributor role assignments | IAM policies on the role of the reader or writer | `read_policy_json`, `write_policy_json` and `read_write_policy_json`. None of them deletes, which Storage Blob Data Contributor does. |
 | Shared access signature (SAS) | Presigned URL | Made by the caller at run time, not by this module. |
 | Storage account firewall | None | A bucket has no firewall. `policy_statements` can refuse requests that do not come through your VPC endpoint (`aws:SourceVpce`). |
 | Blob versioning and soft delete | S3 Versioning | On by default. |
@@ -150,6 +186,15 @@ module "next" {
 }
 ```
 
+A role that reads the bucket, here with
+[terraform-aws-iam-role](https://github.com/libre-devops/terraform-aws-iam-role):
+
+```hcl
+      inline_policies = {
+        read-bucket = { json = module.s3.read_policy_json_by_bucket[local.bucket_name] }
+      }
+```
+
 A bucket encrypted with a key of your own, which removes old versions after 30 days but always
 keeps the newest three, and lets a role in another account read it:
 
@@ -176,7 +221,8 @@ keeps the newest three, and lets a role in another account read it:
 
 - [`examples/minimal`](./examples/minimal) - one bucket, required inputs only.
 - [`examples/complete`](./examples/complete) - a log bucket, a bucket with a key of your own, access
-  logs and lifecycle rules, and a bucket with a whole policy, in a resource group.
+  logs and lifecycle rules, a role that reads that bucket, and a bucket with a whole policy, in a
+  resource group.
 
 ## Terraform policy
 

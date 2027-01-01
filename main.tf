@@ -1,9 +1,16 @@
 # General purpose S3 buckets keyed by name, with secure defaults: no public access, no ACLs, TLS
 # 1.2 or later only, encryption with SSE-C blocked, versioning on, and unfinished multipart uploads
-# removed after 7 days. Each default can be changed for a bucket.
+# removed after 7 days. Each default can be changed for a bucket. The module also writes the IAM
+# policies of whoever reads a bucket, writes to it or does both.
 
-# The partition is in the provider already, so this asks AWS nothing.
+# The partition and the Region are in the provider already. The account id is asked of AWS.
 data "aws_partition" "current" {}
+
+data "aws_region" "current" {
+  region = var.region
+}
+
+data "aws_caller_identity" "current" {}
 
 locals {
   # Worked out from the name, so that a bucket's policy shows in the plan.
@@ -102,6 +109,94 @@ locals {
         }
       ]
     )
+  }
+
+  # The customer key of each bucket as an ARN, in a list that is empty without one. The AWS managed
+  # key needs no permission of its own: in its account the S3 permissions are enough.
+  kms_arn_prefix = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:"
+  customer_keys = {
+    for name, b in var.buckets : name => [
+      for key in b.kms_master_key_id == null ? [] : [b.kms_master_key_id] :
+      startswith(key, "arn:") ? key : "${local.kms_arn_prefix}${startswith(key, "alias/") ? key : "key/${key}"}"
+      if !endswith(key, "alias/aws/s3")
+    ]
+  }
+
+  # What the holder of each IAM policy may do: to the objects, and with the key that encrypts them.
+  # An upload in parts is read back with the key when it is completed, so a writer decrypts too.
+  access = {
+    read = {
+      list    = true
+      objects = { sid = "ReadObjects", actions = ["s3:GetObject"] }
+      keys    = { sid = "DecryptObjects", actions = ["kms:Decrypt"] }
+    }
+    write = {
+      list    = false
+      objects = { sid = "WriteObjects", actions = ["s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:PutObject"] }
+      keys    = { sid = "EncryptObjects", actions = ["kms:Decrypt", "kms:GenerateDataKey"] }
+    }
+    read_write = {
+      list    = true
+      objects = { sid = "ReadAndWriteObjects", actions = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:ListMultipartUploadParts", "s3:PutObject"] }
+      keys    = { sid = "EncryptAndDecryptObjects", actions = ["kms:Decrypt", "kms:GenerateDataKey"] }
+    }
+  }
+
+  # The buckets in each policy: one policy for each bucket, and * for all of them, which no bucket
+  # can be called.
+  access_buckets = merge(
+    { "*" = keys(var.buckets) },
+    { for name in keys(var.buckets) : name => [name] }
+  )
+  access_keys = { for policy, names in local.access_buckets : policy => distinct(flatten([for name in names : local.customer_keys[name]])) }
+  via_s3      = { "kms:ViaService" = "s3.${data.aws_region.current.region}.amazonaws.com" }
+
+  # jsonencode is never null, even when a key is not known until apply, so another module can tell
+  # at plan that it was given a policy.
+  access_policies = {
+    for access, allowed in local.access : access => {
+      for policy, names in local.access_buckets : policy => jsonencode({
+        Version = "2012-10-17"
+        Statement = concat(
+          [
+            for sid in ["ListBuckets"] : {
+              Sid      = sid
+              Effect   = "Allow"
+              Action   = ["s3:ListBucket"]
+              Resource = [for name in names : local.arns[name]]
+            } if allowed.list
+          ],
+          [{
+            Sid      = allowed.objects.sid
+            Effect   = "Allow"
+            Action   = allowed.objects.actions
+            Resource = [for name in names : "${local.arns[name]}/*"]
+          }],
+          [
+            for keys in [[for key in local.access_keys[policy] : key if strcontains(key, ":key/")]] : {
+              Sid       = allowed.keys.sid
+              Effect    = "Allow"
+              Action    = allowed.keys.actions
+              Resource  = keys
+              Condition = { StringEquals = local.via_s3 }
+            } if length(keys) > 0
+          ],
+          # A policy cannot name a key by its alias, so this one asks for a key that has the alias.
+          [
+            for aliases in [[for key in local.access_keys[policy] : key if strcontains(key, ":alias/")]] : {
+              Sid      = "${allowed.keys.sid}ByAlias"
+              Effect   = "Allow"
+              Action   = allowed.keys.actions
+              Resource = distinct([for alias in aliases : replace(alias, "/:alias/.*$/", ":key/*")])
+              Condition = {
+                StringEquals               = local.via_s3
+                "ForAnyValue:StringEquals" = { "kms:ResourceAliases" = distinct([for alias in aliases : regex("alias/.*$", alias)]) }
+              }
+            } if length(aliases) > 0
+          ]
+        )
+      })
+    }
   }
 }
 

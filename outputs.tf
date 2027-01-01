@@ -52,6 +52,26 @@ output "policies" {
   value       = { for name, p in aws_s3_bucket_policy.this : name => p.policy }
 }
 
+output "read_policy_json" {
+  description = "IAM policy, as JSON, that lets its holder list every bucket of this module, get the objects in them, and decrypt with their customer keys through S3. It does not read old versions or object tags, and does not write or delete. Null without buckets."
+  value       = length(var.buckets) == 0 ? null : local.access_policies.read["*"]
+}
+
+output "read_policy_json_by_bucket" {
+  description = "Map of bucket name to an IAM policy, as JSON, that lets its holder list that bucket and get its objects only."
+  value       = { for name in keys(var.buckets) : name => local.access_policies.read[name] }
+}
+
+output "read_write_policy_json" {
+  description = "IAM policy, as JSON, that lets its holder list every bucket of this module, get and put the objects in them, and encrypt and decrypt with their customer keys through S3. It does not delete, tag objects or read old versions. Null without buckets."
+  value       = length(var.buckets) == 0 ? null : local.access_policies.read_write["*"]
+}
+
+output "read_write_policy_json_by_bucket" {
+  description = "Map of bucket name to an IAM policy, as JSON, that lets its holder list that bucket and get and put its objects only."
+  value       = { for name in keys(var.buckets) : name => local.access_policies.read_write[name] }
+}
+
 output "regions" {
   description = "Map of bucket name to the Region the bucket is in."
   value       = { for name, b in aws_s3_bucket.this : name => b.bucket_region }
@@ -60,4 +80,14 @@ output "regions" {
 output "tags" {
   description = "Map of bucket name to the tags on the bucket."
   value       = { for name, b in aws_s3_bucket.this : name => b.tags }
+}
+
+output "write_policy_json" {
+  description = "IAM policy, as JSON, that lets its holder put objects in every bucket of this module, in parts too, and encrypt with their customer keys through S3. It does not list, get, tag or delete objects. A put over an object replaces it. Null without buckets."
+  value       = length(var.buckets) == 0 ? null : local.access_policies.write["*"]
+}
+
+output "write_policy_json_by_bucket" {
+  description = "Map of bucket name to an IAM policy, as JSON, that lets its holder put objects in that bucket only."
+  value       = { for name in keys(var.buckets) : name => local.access_policies.write[name] }
 }
